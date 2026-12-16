@@ -2,6 +2,10 @@
 
 # Configuração de logs
 LOG_DIR="/logs"
+LOG_RETENTION_DAYS=7
+LOG_CLEANUP_INTERVAL_SEC=3600
+MINUTES_PER_DAY=1440
+LAST_LOG_CLEANUP=0
 mkdir -p "$LOG_DIR"
 
 # Função para obter o arquivo de log atual (um por hora)
@@ -22,6 +26,23 @@ log_message() {
     
     # Escreve no arquivo de log da hora atual
     echo "$log_entry" >> "$(get_log_file)"
+}
+
+# Remove logs com mais de LOG_RETENTION_DAYS dias. Roda no máximo uma vez por LOG_CLEANUP_INTERVAL_SEC.
+limpar_logs_antigos() {
+    local agora
+    agora=$(date +%s)
+    if [ $((agora - LAST_LOG_CLEANUP)) -lt "$LOG_CLEANUP_INTERVAL_SEC" ]; then
+        return 0
+    fi
+    LAST_LOG_CLEANUP=$agora
+
+    local idade_max_min=$((LOG_RETENTION_DAYS * MINUTES_PER_DAY))
+    local removidos
+    removidos=$(find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' -mmin +"$idade_max_min" -print -delete | wc -l)
+    if [ "$removidos" -gt 0 ]; then
+        log_message "INFO" "Limpeza de logs: ${removidos} arquivo(s) com mais de ${LOG_RETENTION_DAYS} dias removido(s)."
+    fi
 }
 
 # Função para logging de erro com stack trace
@@ -235,6 +256,8 @@ monitor_ups() {
     log_message "INFO" "Iniciando monitoramento contínuo do Nobreak SMS..."
     
     while true; do
+        limpar_logs_antigos
+
         # Tenta obter dados do UPS com tratamento de erro
         try 'DATA=$(upsc $UPS_NAME 2>/dev/null)' 'log_error "Falha ao comunicar com nut-server. Tentando novamente..."; sleep 5; continue'
         
