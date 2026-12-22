@@ -213,6 +213,13 @@ encerrar_sistemas() {
     try 'sync && umount /mnt/storage' 'log_error "Falha ao sincronizar/desmontar discos: ${TRY_ERROR_CODE}"'
 }
 
+# Pede ao host que desligue o Pi. So tem efeito se host/ups-host.sh estiver ativado.
+# A lista de containers vai junto para o host religa-los no proximo boot.
+pedir_desligamento() {
+    printf '%s\n' "${CONTAINERS_STOPPED[@]}" > "$LOG_DIR/desligar.tmp" \
+        && mv "$LOG_DIR/desligar.tmp" "$LOG_DIR/desligar.pedido"
+}
+
 reiniciar_containers() {
     log_message "START" "Montando /mnt/storage"
     try 'mount -a' 'log_error "Falha ao montar /mnt/storage: ${TRY_ERROR_CODE}"'
@@ -272,7 +279,17 @@ monitor_ups() {
         fi
         
         try 'CHARGE=$(echo "$DATA" | grep "battery.charge:" | awk "{print \$2}" | cut -d. -f1)' 'log_error "Falha ao extrair carga da bateria: ${TRY_ERROR_CODE}"; sleep 5; continue'
-        try 'STATUS=$(echo "$DATA" | grep "ups.status:" | awk "{print \$2}")' 'log_error "Falha ao extrair status do UPS: ${TRY_ERROR_CODE}"; sleep 5; continue'
+        try 'STATUS=$(echo "$DATA" | grep "ups.status:" | cut -d" " -f2-)' 'log_error "Falha ao extrair status do UPS: ${TRY_ERROR_CODE}"; sleep 5; continue'
+
+        # Sem status nao ha como decidir nada: nao confundir com queda de energia
+        if [ -z "$STATUS" ]; then
+            log_error "nut-server respondeu sem ups.status. Tentando novamente..."
+            sleep 5
+            continue
+        fi
+
+        # Guarda o status da leitura anterior antes de sobrescrever LAST_STATUS
+        PREV_STATUS="$LAST_STATUS"
 
         if [ "$STATUS" != "$LAST_STATUS" ] || [ "$CHARGE" != "$LAST_CHARGE" ]; then
             log_message "STATUS" "Status: $STATUS | Carga: $CHARGE%"
@@ -280,14 +297,15 @@ monitor_ups() {
             LAST_CHARGE="$CHARGE"
         fi
 
-        if [[ "$LAST_STATUS" == *"OL"* ]] && [[ "$STATUS" != *"OL"* ]]; then
+        # Na primeira leitura (PREV_STATUS vazio), so ha evento se ja iniciar sem energia
+        if [[ -z "$PREV_STATUS" || "$PREV_STATUS" == *"OL"* ]] && [[ "$STATUS" != *"OL"* ]]; then
             POWER_FAILURE_START=$(date +%s)
             log_message "POWER" "Queda de energia detectada. Iniciando contagem de tempo."
             try 'enviar_email_shutdown "$CHARGE" "$STATUS"' 'log_error "Falha ao notificar queda de energia: ${TRY_ERROR_CODE}"'
             continue
         fi
         
-        if [[ "$LAST_STATUS" != *"OL"* ]] && [[ "$STATUS" == *"OL"* ]]; then
+        if [[ -n "$PREV_STATUS" && "$PREV_STATUS" != *"OL"* ]] && [[ "$STATUS" == *"OL"* ]]; then
             SEC_DIFF=$(( $(date +%s) - POWER_FAILURE_START ))
             DURACAO_TOTAL=$(formatar_tempo $SEC_DIFF)
             
@@ -317,6 +335,7 @@ monitor_ups() {
                 fi
                 try 'enviar_email_critical_halt "$CHARGE" "$DURACAO_TOTAL"' 'log_error "Falha ao enviar alerta crítico: ${TRY_ERROR_CODE}"'
                 try 'encerrar_sistemas' 'log_error "Falha ao encerrar sistemas: ${TRY_ERROR_CODE}"'
+                try 'pedir_desligamento' 'log_error "Falha ao gravar pedido de desligamento: ${TRY_ERROR_CODE}"'
             fi
         fi
     done

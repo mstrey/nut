@@ -1,0 +1,6 @@
+[Unit]
+Description=Desliga o Pi com despertador (bateria critica)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ups-host/ups-host.sh pedido

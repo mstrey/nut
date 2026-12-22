@@ -1,0 +1,12 @@
+[Unit]
+Description=Religa os containers parados por bateria critica
+ConditionPathExists=/var/lib/ups-host/religar
+Requires=docker.service
+After=docker.service ups-host-acordar.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ups-host/ups-host.sh religar
+
+[Install]
+WantedBy=multi-user.target

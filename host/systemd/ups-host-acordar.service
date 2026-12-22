@@ -1,0 +1,12 @@
+[Unit]
+Description=Decide se o boot segue apos desligamento por bateria
+ConditionPathExists=/var/lib/ups-host/desligado
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ups-host/ups-host.sh acordar
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target

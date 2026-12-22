@@ -1,0 +1,8 @@
+[Unit]
+Description=Vigia pedido de desligamento por bateria critica
+
+[Path]
+PathChanged=/home/mstrey/git/nut/logs/desligar.pedido
+
+[Install]
+WantedBy=multi-user.target
