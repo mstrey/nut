@@ -7,9 +7,10 @@ Possui uma arquitetura de dois containers (Sidecar Pattern):
 2. **ups-manager:** Ouve o `nut-server` e gerencia a vida dos demais containers do host comunicando-se via Docker Socket.
 
 ## 📌 Lógica de Sobrevivência (Graceful Degradation)
-- **Host (Raspberry Pi):** Permanece sempre ligado.
-- **Queda (Bateria <= 20%):** Todos os containers de aplicação são interrompidos automaticamente, isolando a energia para o sistema operacional.
-- **Energia restaurada (Bateria >= 50%):** Os containers de aplicação são reiniciados automaticamente.
+- **Host (Raspberry Pi):** Permanece sempre ligado. Opcionalmente, pode desligar de forma limpa e religar sozinho pelo despertador RTC (`host/ups-host.sh`, desativado por padrão).
+- **Queda de energia:** Um e-mail de alerta é enviado; os containers continuam rodando.
+- **Bateria crítica (<= 15% ou aviso de bateria baixa do nobreak):** Os containers de aplicação são interrompidos automaticamente, isolando a energia para o sistema operacional. Os essenciais (lista `IGNORED_CONTAINERS` em `scripts/ups_manager.sh`) continuam no ar.
+- **Energia restaurada:** Os containers interrompidos são reiniciados assim que a energia volta, sem esperar a bateria carregar, e um e-mail é enviado.
 
 ## 🚀 Como Implantar
 
@@ -19,6 +20,8 @@ Clone o repositório, crie o arquivo de credenciais seguro:
 cp .env.example .env
 ```
 Edite o .env inserindo uma senha forte.
+
+A porta serial é identificada pelo número de série do adaptador. Se o seu for outro, defina `UPS_PORT` no `.env` com o caminho listado em `/dev/serial/by-id/`.
 
 2. Permissões de Hardware
 Permite que o usuário do host tenha acesso à porta serial (necessário para o mapeamento do device no Docker).
