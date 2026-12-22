@@ -4,11 +4,14 @@ services:
     container_name: nut-server
     restart: always
     privileged: true
-    devices:
-      - "/dev/ttyUSB0:/dev/ttyUSB0"
+    volumes:
+      # /dev do host ao vivo: o container enxerga o adaptador mesmo se ele for reconectado
+      - /dev:/dev
     environment:
       - NUT_PASSWORD=${NUT_PASSWORD}
       - TZ=${TIMEZONE}
+      # Caminho fixo pelo numero de serie do adaptador; nao depende do numero do ttyUSB
+      - UPS_PORT=${UPS_PORT:-/dev/serial/by-id/usb-Prolific_Technology_Inc._USB-Serial_Controller_ANCQb149907-if00-port0}
     networks:
       - backend
     healthcheck:
