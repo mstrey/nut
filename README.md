@@ -8,7 +8,7 @@ Possui uma arquitetura de dois containers (Sidecar Pattern):
 
 ## 📌 Lógica de Sobrevivência (Graceful Degradation)
 - **Host (Raspberry Pi):** Permanece sempre ligado. Opcionalmente, pode desligar de forma limpa e religar sozinho pelo despertador RTC (`host/ups-host.sh`, desativado por padrão).
-- **Queda de energia:** Um e-mail de alerta é enviado; os containers continuam rodando.
+- **Queda de energia:** Um e-mail de alerta é enviado; os containers continuam rodando. `BYPASS`, `BOOST` e `RB` só contam como queda se o nobreak indicar uso da bateria; caso contrário, ficam apenas no log e no relatório.
 - **Bateria crítica (<= 15% ou aviso de bateria baixa do nobreak):** Os containers de aplicação são interrompidos automaticamente, isolando a energia para o sistema operacional. Os essenciais (lista `IGNORED_CONTAINERS` em `scripts/ups_manager.sh`) continuam no ar.
 - **Energia restaurada:** Os containers interrompidos são reiniciados assim que a energia volta, sem esperar a bateria carregar, e um e-mail é enviado.
 
@@ -44,4 +44,20 @@ Para verificar os logs de decisão de energia em tempo real:
 
 ```bash
 docker logs ups-manager -f
+```
+
+### Relatório diário
+Todo dia às 7h é enviado um e-mail com o resumo das 24h anteriores: tempo fora de `OL`, eventos por status, quedas, tensões, temperatura e carga da bateria. Os dados ficam em `logs/` (CSV separado por `;`):
+
+- `relatorio_diario.csv`: uma linha por dia, nunca apagado.
+- `leituras-AAAAMMDD.csv`: todas as leituras (a cada 5s, aproximadamente), guardadas por 90 dias.
+
+Eventos mais curtos que o intervalo de leitura podem não aparecer. O driver trunca as casas decimais (59,9 Hz aparece como 59).
+
+Todo dia às 7h15 o timer `nut-evidencias` do host copia os CSVs e `logs/evidencias/` para `/mnt/storage/nut-evidencias`, sem nunca apagar nada lá. Para instalar:
+
+```bash
+sudo install -m 644 host/systemd/nut-evidencias.* /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now nut-evidencias.timer
+journalctl -u nut-evidencias   # resultado das cópias
 ```

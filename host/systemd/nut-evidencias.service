@@ -1,0 +1,9 @@
+[Unit]
+Description=Copia as evidencias do nobreak para o HD externo
+
+[Service]
+Type=oneshot
+User=mstrey
+ExecStart=/home/mstrey/git/nut/host/copiar-evidencias.sh
+TimeoutStartSec=10min
+Nice=10

@@ -47,14 +47,23 @@ desligar() {
 
 # Le de stdin a saida do NUT: 0 = critica, 1 = nao critica, 2 = leitura invalida
 bateria_critica() {
-    local dados status carga
+    local dados status carga carregador
     dados=$(cat)
     status=$(sed -n 's/^ups\.status: *//p' <<< "$dados")
     carga=$(sed -n 's/^battery\.charge: *\([0-9]*\).*/\1/p' <<< "$dados")
+    carregador=$(sed -n 's/^battery\.charger\.status: *//p' <<< "$dados")
     [ -n "$status" ] && [ -n "$carga" ] || return 2
-    log "nobreak: status=$status carga=$carga%"
+    log "nobreak: status=$status carga=$carga% bateria=${carregador:-?}"
     [[ "$status" == *OL* ]] && return 1
     [[ "$status" == *LB* ]] && return 0
+    # BYPASS, BOOST e RB escondem o OB: vale o indicador de bateria em uso
+    if [[ "$status" != *OB* ]]; then
+        case "$carregador" in
+            discharging|floating) ;;
+            resting|charging) return 1 ;;
+            *) return 2 ;;
+        esac
+    fi
     [ "$carga" -le "$CARGA_CRITICA" ]
 }
 

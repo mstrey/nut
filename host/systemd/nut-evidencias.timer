@@ -1,0 +1,9 @@
+[Unit]
+Description=Copia diaria das evidencias do nobreak, apos o relatorio das 7h
+
+[Timer]
+OnCalendar=*-*-* 07:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
