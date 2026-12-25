@@ -166,9 +166,11 @@ enviar_email_startup() {
     try 'enviar_email "$body" "$subject"' 'log_error "Falha ao enviar email de startup: ${TRY_ERROR_CODE}"'
 }
 
+# Com o terceiro argumento, envia texto e HTML juntos: o cliente de email escolhe qual mostrar
 enviar_email() {
     local body="$1"
     local subject="$2"
+    local html="${3:-}"
 
     log_message "EMAIL" "Tentando enviar: $subject"
 
@@ -176,7 +178,13 @@ enviar_email() {
         local PROTO="smtp"
         if [ "$SES_SMTP_PORT" = "465" ]; then PROTO="smtps"; fi
 
-        local PAYLOAD="From: ${SES_FROM_EMAIL}\nTo: ${EMAIL_DESTINO}\nSubject: ${subject}\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n${body}"
+        local TIPO_TEXTO="Content-Type: text/plain; charset=UTF-8"
+        local CONTEUDO="${TIPO_TEXTO}\n\n${body}"
+        if [ -n "$html" ]; then
+            local LIMITE="ups-manager-$(date +%s)"
+            CONTEUDO="Content-Type: multipart/alternative; boundary=\"${LIMITE}\"\n\n--${LIMITE}\n${TIPO_TEXTO}\n\n${body}\n--${LIMITE}\nContent-Type: text/html; charset=UTF-8\n\n${html}\n--${LIMITE}--"
+        fi
+        local PAYLOAD="From: ${SES_FROM_EMAIL}\nTo: ${EMAIL_DESTINO}\nSubject: ${subject}\nMIME-Version: 1.0\n${CONTEUDO}"
 
         try 'RESPONSE=$(echo -e "$PAYLOAD" | curl --url "$PROTO://$SES_SMTP_HOST:$SES_SMTP_PORT" \
             --ssl-reqd --connect-timeout 10 --max-time 30 \
@@ -283,7 +291,9 @@ registrar_leitura() {
     ' <<< "$DATA" >> "$arquivo"
 }
 
-# Resume as leituras entre dois instantes. Primeira linha: registro do CSV diario; o resto: texto do email.
+# Resume as leituras entre dois instantes. Primeira linha: registro do CSV diario. Depois, para o email:
+#   ST;status;eventos;segundos
+#   EV;inicio;segundos;status;entrada_min;entrada_max;saida_min;saida_max;bateria_min;sem_energia (ate 50)
 resumir_leituras() {
     local ini="$1"
     local fim="$2"
@@ -295,7 +305,6 @@ resumir_leituras() {
     cat /dev/null "${arquivos[@]}" | awk -F';' -v ini="$ini" -v fim="$fim" -v lacuna="$LACUNA_MAX_SEG" \
         -v dia="$(date -d "@$fim" +%Y-%m-%d)" \
         -v ini_txt="$(date -d "@$ini" '+%Y-%m-%d %H:%M')" -v fim_txt="$(date -d "@$fim" '+%Y-%m-%d %H:%M')" '
-        function dur(s) { return sprintf("%02dh %02dm %02ds", int(s/3600), int(s%3600/60), s%60) }
         function pct(a, b,   x) { x = sprintf("%.2f", b ? 100*a/b : 0); sub(/\./, ",", x); return x }
         function med(k) { return cont[k] ? sprintf("%.0f", soma[k]/cont[k]) : "" }
         function medir(k, x) {
@@ -305,13 +314,12 @@ resumir_leituras() {
             if (!cont[k] || x > max[k]) max[k] = x
             soma[k] += x; cont[k]++
         }
-        function faixa(k, u) { return cont[k] ? "min " min[k] u " | media " med(k) u " | max " max[k] u : "sem dados" }
         # Fecha o evento em andamento
         function fechar() {
             if (ev_st == "") return
             if (ev_dur > maior) maior = ev_dur
             if (eventos <= 50)
-                lista = lista sprintf("  %s | %s | %s | entrada %s-%sV | saida %s-%sV | bateria min %s%%%s\n", ev_ini, dur(ev_dur), ev_st, ev_emin, ev_emax, ev_smin, ev_smax, ev_bat, ev_q ? " | SEM ENERGIA" : "")
+                lista = lista sprintf("EV;%s;%d;%s;%s;%s;%s;%s;%s;%d\n", ev_ini, ev_dur, ev_st, ev_emin, ev_emax, ev_smin, ev_smax, ev_bat, ev_q)
             ev_st = ""
         }
         # Atribui o tempo ate a leitura seguinte ao status da leitura atual
@@ -358,23 +366,135 @@ resumir_leituras() {
             printf ";%s;%s;%s;%s;%s;%s", min["ent"], med("ent"), max["ent"], min["sai"], med("sai"), max["sai"]
             printf ";%s;%s;%s;%s\n", min["bat"], max["uso"], med("temp"), max["temp"]
 
-            print "Relatório do nobreak: " ini_txt " até " fim_txt "\n"
-            print "Tempo monitorado: " dur(total)
-            print "Sem dados: " dur(sem)
-            print "Em OL (normal): " dur(ol) " (" pct(ol, total) "%)"
-            print "Fora de OL: " dur(fora) " (" pct(fora, total) "%), " eventos+0 " evento(s), maior de " dur(maior)
-            print "Falta de energia: " dur(t_queda) ", " quedas+0 " queda(s)"
-            print "\nTempo por status fora de OL:"
-            for (s in vezes) if (vezes[s]) { print "  " s ": " dur(tempo[s]) ", " vezes[s] " evento(s)"; algum = 1 }
-            if (!algum) print "  nenhum"
-            print "\nTensão de entrada: " faixa("ent", "V")
-            print "Tensão de saída: " faixa("sai", "V")
-            print "Temperatura: " faixa("temp", "°C")
-            print "Uso da potência: " faixa("uso", "%")
-            print "Carga da bateria: " faixa("bat", "%")
-            print "\nEventos fora de OL (início | duração | status):"
-            printf "%s", lista == "" ? "  nenhum\n" : lista
-            if (eventos > 50) print "  ... e mais " eventos - 50 " evento(s); veja os arquivos leituras-*.csv"
+            for (s in vezes) if (vezes[s]) printf "ST;%s;%d;%d\n", s, vezes[s], tempo[s]
+            printf "%s", lista
+        }'
+}
+
+# Monta o email a partir da saida de resumir_leituras.
+# Formato: "assunto" (uma linha, sem acentos por causa do cabecalho), "texto" ou "html".
+formatar_relatorio() {
+    awk -F';' -v formato="$1" '
+        function dur(s) {
+            s = int(s)
+            if (s >= 3600) return sprintf("%dh %02dmin", int(s/3600), int(s%3600/60))
+            if (s >= 60) return int(s/60) "min" (s%60 ? sprintf(" %02ds", s%60) : "")
+            return s "s"
+        }
+        function plural(n, um, varios) { return n+0 " " (n+0 == 1 ? um : varios) }
+        # 2026-12-25 07:00:00 -> 25/12 07:00:00
+        function data(x) { return substr(x, 9, 2) "/" substr(x, 6, 2) substr(x, 11) }
+        function nome(st) { return (st in nomes) ? nomes[st] " (" st ")" : st }
+        function faixa(a, b, u) { return a == "" ? "sem dados" : (a == b ? a " " u : a " a " b " " u) }
+        function media(m, u) { return m == "" ? "" : " (média " m " " u ")" }
+
+        function secao(t) {
+            if (html) print "<h3 style=\"margin:24px 0 8px;font-size:15px\">" t "</h3>"
+            else print "\n" t
+        }
+        function abrir() { if (html) print "<table style=\"border-collapse:collapse;width:100%;font-size:14px\">" }
+        function fechar() { if (html) print "</table>" }
+        function linha(rotulo, valor) {
+            if (html) print "<tr><td style=\"" CEL "color:#666\">" rotulo "</td>\n<td style=\"" CEL "text-align:right\">" valor "</td></tr>"
+            else print "  " rotulo ": " valor
+        }
+
+        BEGIN {
+            html = (formato == "html")
+            CEL = "padding:6px 4px;border-bottom:1px solid #ddd;"
+            nomes["OL"] = "Normal"
+            nomes["OB"] = "Na bateria"
+            nomes["LB"] = "Bateria fraca"
+            nomes["RB"] = "Trocar bateria"
+            nomes["BOOST"] = "Elevando a tensão"
+        }
+        NR == 1 { for (i = 1; i <= NF; i++) c[i] = $i; next }
+        $1 == "ST" { st[++nst] = $2; st_n[nst] = $3; st_t[nst] = $4; next }
+        $1 == "EV" { ev[++nev] = $0; next }
+        END {
+            total = c[4]; sem = c[5]; ol = c[6]; fora = c[7]; eventos = c[9]
+            quedas = c[19]; t_queda = c[20]
+
+            # Assunto e destaque: o que importa saber sem ler o resto
+            if (total == 0) {
+                cor = "#757575"; icone = "⚪"; assunto = "sem dados do nobreak"
+                frase = "Não houve nenhuma leitura do nobreak no período."
+            } else if (quedas > 0 || t_queda > 0) {
+                cor = "#c62828"; icone = "🔴"
+                assunto = "faltou energia (" dur(t_queda) ")"
+                frase = "Faltou energia " (quedas > 0 ? plural(quedas, "vez", "vezes") ", " : "") "num total de " dur(t_queda) "."
+            } else if (eventos > 0) {
+                cor = "#b26a00"; icone = "🟡"
+                assunto = "sem queda, " plural(eventos, "evento", "eventos") " fora do normal"
+                frase = "Não faltou energia, mas o nobreak saiu do modo normal " plural(eventos, "vez", "vezes") "."
+            } else if (sem >= 600) {
+                cor = "#b26a00"; icone = "🟡"; assunto = "sem ocorrencias"
+                frase = "Nenhuma ocorrência no tempo monitorado."
+            } else {
+                cor = "#2e7d32"; icone = "🟢"; assunto = "tudo normal"
+                frase = "Tudo normal: não faltou energia."
+            }
+            # O aviso evita ler "tudo normal" como se valesse para as 24h
+            if (total > 0 && sem > 0) {
+                assunto = assunto ", " dur(sem) " sem dados"
+                aviso = "Atenção: " dur(sem) " sem leituras. O resumo não cobre esse tempo."
+            }
+            if (formato == "assunto") { print "[UPS] Relatorio diario " data(c[1]) ": " assunto; exit }
+
+            periodo = data(c[2]) " até " data(c[3])
+            if (html) {
+                print "<!DOCTYPE html>\n<html lang=\"pt-BR\"><head><meta charset=\"utf-8\"></head>"
+                print "<body style=\"margin:0;padding:16px;font-family:Arial,sans-serif;color:#222;background:#fff\">"
+                print "<div style=\"max-width:600px;margin:0 auto\">"
+                print "<h2 style=\"margin:0;font-size:20px\">Relatório do nobreak</h2>"
+                print "<p style=\"margin:4px 0 16px;color:#666;font-size:14px\">" periodo "</p>"
+                print "<div style=\"padding:14px 16px;border-radius:6px;background:" cor ";color:#fff;font-size:16px\"><b>" frase "</b>"
+                if (aviso != "") print "<br><span style=\"font-size:14px\">" aviso "</span>"
+                print "</div>"
+            } else {
+                print "Relatório do nobreak\n" periodo "\n\n" icone " " frase
+                if (aviso != "") print aviso
+            }
+
+            if (total > 0) {
+                secao("Resumo"); abrir()
+                linha("Falta de energia", quedas > 0 || t_queda > 0 ? plural(quedas, "queda", "quedas") ", " dur(t_queda) : "nenhuma")
+                linha("Em modo normal", dur(ol))
+                linha("Fora do normal", fora > 0 ? dur(fora) " (" c[8] "% do tempo)" : "nada")
+                if (eventos > 1) linha("Evento mais longo", dur(c[10]))
+                linha("Tempo monitorado", dur(total))
+                fechar()
+
+                secao("Medições"); abrir()
+                linha("Tensão de entrada", faixa(c[21], c[23], "V") media(c[22], "V"))
+                linha("Tensão de saída", faixa(c[24], c[26], "V") media(c[25], "V"))
+                linha("Menor carga da bateria", c[27] == "" ? "sem dados" : c[27] "%")
+                linha("Maior uso da potência", c[28] == "" ? "sem dados" : c[28] "%")
+                linha("Temperatura máxima", c[30] == "" ? "sem dados" : c[30] " °C" media(c[29], "°C"))
+                fechar()
+            }
+
+            if (nst) {
+                secao("Tempo em cada modo fora do normal"); abrir()
+                for (i = 1; i <= nst; i++) linha(nome(st[i]), dur(st_t[i]) ", " plural(st_n[i], "vez", "vezes"))
+                fechar()
+            }
+            if (nev) {
+                secao("Eventos"); abrir()
+                for (i = 1; i <= nev; i++) {
+                    split(ev[i], e, ";")
+                    detalhe = "entrada " faixa(e[5], e[6], "V") ", saída " faixa(e[7], e[8], "V") ", bateria mín. " (e[9] == "" ? "?" : e[9] "%")
+                    titulo = nome(e[4]) " por " dur(e[3])
+                    if (html) print "<tr><td style=\"" CEL "color:#666;white-space:nowrap;vertical-align:top\">" data(e[2]) "</td>\n<td style=\"" CEL "\"><b>" titulo "</b>" (e[10] ? " <b style=\"color:#c62828\">sem energia</b>" : "") "<br>\n<span style=\"color:#666;font-size:13px\">" detalhe "</span></td></tr>"
+                    else print "  " data(e[2]) " - " titulo (e[10] ? " - SEM ENERGIA" : "") "\n      " detalhe
+                }
+                fechar()
+                if (eventos > nev) {
+                    resto = "E mais " plural(eventos - nev, "evento", "eventos") ". A lista completa está nos arquivos leituras-*.csv."
+                    print html ? "<p style=\"color:#666;font-size:13px\">" resto "</p>" : "  " resto
+                }
+            }
+            if (html) print "</div></body></html>"
         }'
 }
 
@@ -397,11 +517,13 @@ relatorio_diario() {
     RELATORIO_PROXIMA_TENTATIVA=$((agora + RELATORIO_NOVA_TENTATIVA_SEG))
     ini=$(date -d "yesterday $RELATORIO_HORA" +%s)
 
-    local resumo linha body subject
+    local resumo linha body html subject
     resumo=$(resumir_leituras "$ini" "$fim")
     linha=$(head -n 1 <<< "$resumo")
-    body=$(tail -n +2 <<< "$resumo")
-    if [ -z "$linha" ] || [ -z "$body" ]; then
+    body=$(formatar_relatorio texto <<< "$resumo")
+    html=$(formatar_relatorio html <<< "$resumo")
+    subject=$(formatar_relatorio assunto <<< "$resumo")
+    if [ -z "$linha" ] || [ -z "$body" ] || [ -z "$html" ] || [ -z "$subject" ]; then
         log_error "Falha ao gerar o relatório diário"
         return 1
     fi
@@ -412,8 +534,7 @@ relatorio_diario() {
         log_message "RELATORIO" "Resumo de ${hoje} gravado em ${RELATORIO_CSV}"
     fi
 
-    subject="[UPS] Relatorio diario ${hoje}"
-    if enviar_email "$body" "$subject"; then
+    if enviar_email "$body" "$subject" "$html"; then
         echo "$hoje" > "$RELATORIO_ENVIADO"
     else
         log_error "Relatório diário não enviado; nova tentativa em ${RELATORIO_NOVA_TENTATIVA_SEG}s"

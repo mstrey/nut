@@ -47,7 +47,7 @@ docker logs ups-manager -f
 ```
 
 ### Relatório diário
-Todo dia às 7h é enviado um e-mail com o resumo das 24h anteriores: tempo fora de `OL`, eventos por status, quedas, tensões, temperatura e carga da bateria. Os dados ficam em `logs/` (CSV separado por `;`):
+Todo dia às 7h é enviado um e-mail com o resumo das 24h anteriores. O assunto e o destaque no topo já dizem se faltou energia, se o nobreak saiu do modo normal ou se faltaram leituras; abaixo vêm tensões, temperatura, carga da bateria e a lista de eventos. Os dados ficam em `logs/` (CSV separado por `;`):
 
 - `relatorio_diario.csv`: uma linha por dia, nunca apagado.
 - `leituras-AAAAMMDD.csv`: todas as leituras (a cada 5s, aproximadamente), guardadas por 90 dias.
