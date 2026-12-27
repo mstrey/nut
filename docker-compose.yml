@@ -3,6 +3,8 @@ services:
     build: .
     container_name: nut-server
     restart: always
+    labels:
+      - "autoheal=true"
     privileged: true
     volumes:
       # /dev do host ao vivo: o container enxerga o adaptador mesmo se ele for reconectado
