@@ -105,7 +105,11 @@ execute_with_error_handling() {
 }
 
 UPS_NAME="sms@nut-server"
+# Containers parados por bateria critica. Copia em disco: o Pi pode perder a energia antes de ela voltar
 CONTAINERS_STOPPED=()
+LISTA_PARADOS="${LOG_DIR}/containers_parados"
+RELIGAR_NOVA_TENTATIVA_SEG=300
+RELIGAR_PROXIMA_TENTATIVA=0
 
 EMAIL_DESTINO="${EMAIL_DESTINO:-}"
 SES_SMTP_USER="${SES_SMTP_USER:-}"
@@ -206,9 +210,28 @@ enviar_email() {
     return 2
 }
 
+# Grava CONTAINERS_STOPPED em um arquivo, um nome por linha. O sync garante que a lista
+# sobreviva a um corte de energia logo em seguida.
+gravar_lista() {
+    local arquivo="$1"
+    { [ ${#CONTAINERS_STOPPED[@]} -eq 0 ] || printf '%s\n' "${CONTAINERS_STOPPED[@]}"; } > "$arquivo.tmp" \
+        && sync "$arquivo.tmp" \
+        && mv "$arquivo.tmp" "$arquivo" \
+        && sync "$LOG_DIR"
+}
+
+# Recupera a lista deixada por uma execucao anterior (reboot ou reinicio do container)
+carregar_lista_parados() {
+    [ -f "$LISTA_PARADOS" ] || return 0
+    mapfile -t CONTAINERS_STOPPED < <(grep -aE '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$' "$LISTA_PARADOS")
+    if [ ${#CONTAINERS_STOPPED[@]} -gt 0 ]; then
+        log_message "INFO" "Containers parados antes do reinicio, a religar com energia da rede: ${CONTAINERS_STOPPED[*]}"
+    fi
+}
+
 encerrar_sistemas() {
     log_message "STOP" "Parando containers..."
-    CONTAINERS_STOPPED=()
+    local a_parar=()
     
     try 'CONTAINERS_LIST=$(docker ps --format "{{.Names}}")' 'log_error "Falha ao listar containers: ${TRY_ERROR_CODE}"; return 1'
     
@@ -221,13 +244,17 @@ encerrar_sistemas() {
             fi
         done
         if [ "$ignored" = false ]; then
-            CONTAINERS_STOPPED+=("$c")
+            a_parar+=("$c")
+            # Soma a lista em vez de substituir: ela pode ter containers ja parados antes de um reboot
+            [[ " ${CONTAINERS_STOPPED[*]} " == *" $c "* ]] || CONTAINERS_STOPPED+=("$c")
         fi
     done
 
-    if [ ${#CONTAINERS_STOPPED[@]} -gt 0 ]; then
-        log_message "STOP" "Containers a serem parados: ${CONTAINERS_STOPPED[*]}"
-        try 'docker stop "${CONTAINERS_STOPPED[@]}"' 'log_error "Falha ao parar containers: ${TRY_ERROR_CODE}"'
+    if [ ${#a_parar[@]} -gt 0 ]; then
+        log_message "STOP" "Containers a serem parados: ${a_parar[*]}"
+        # Antes do docker stop, que pode levar mais de um minuto
+        gravar_lista "$LISTA_PARADOS" || log_error "Falha ao gravar ${LISTA_PARADOS}"
+        try 'docker stop "${a_parar[@]}"' 'log_error "Falha ao parar containers: ${TRY_ERROR_CODE}"'
     else
         log_message "STOP" "Nenhum container adicional para parar."
     fi
@@ -239,8 +266,7 @@ encerrar_sistemas() {
 # Pede ao host que desligue o Pi. So tem efeito se host/ups-host.sh estiver ativado.
 # A lista de containers vai junto para o host religa-los no proximo boot.
 pedir_desligamento() {
-    printf '%s\n' "${CONTAINERS_STOPPED[@]}" > "$LOG_DIR/desligar.tmp" \
-        && mv "$LOG_DIR/desligar.tmp" "$LOG_DIR/desligar.pedido"
+    gravar_lista "$LOG_DIR/desligar.pedido"
 }
 
 reiniciar_containers() {
@@ -249,8 +275,19 @@ reiniciar_containers() {
 
     if [ ${#CONTAINERS_STOPPED[@]} -gt 0 ]; then
         log_message "START" "Reiniciando containers que foram suspensos: ${CONTAINERS_STOPPED[*]}"
-        try 'docker start "${CONTAINERS_STOPPED[@]}"' 'log_error "Falha ao reiniciar containers: ${TRY_ERROR_CODE}"'
-        CONTAINERS_STOPPED=()
+        local c saida falharam=()
+        for c in "${CONTAINERS_STOPPED[@]}"; do
+            saida=$(docker start "$c" 2>&1) && continue
+            log_error "Falha ao reiniciar ${c}: ${saida}"
+            # Container removido nesse meio tempo: nao adianta insistir
+            [[ "$saida" == *"No such container"* ]] || falharam+=("$c")
+        done
+        CONTAINERS_STOPPED=("${falharam[@]}")
+        gravar_lista "$LISTA_PARADOS" || log_error "Falha ao gravar ${LISTA_PARADOS}"
+        if [ ${#CONTAINERS_STOPPED[@]} -gt 0 ]; then
+            RELIGAR_PROXIMA_TENTATIVA=$(( $(date +%s) + RELIGAR_NOVA_TENTATIVA_SEG ))
+            log_message "START" "Nova tentativa em ${RELIGAR_NOVA_TENTATIVA_SEG}s: ${CONTAINERS_STOPPED[*]}"
+        fi
     else
         log_message "START" "Nenhum container registrado para reiniciar."
     fi
@@ -636,6 +673,11 @@ monitor_ups() {
             continue
         fi
 
+        # Lista herdada de antes de um reboot, ou containers que falharam ao religar
+        if [ "$EM_QUEDA" = false ] && [ ${#CONTAINERS_STOPPED[@]} -gt 0 ] && [ "$(date +%s)" -ge "$RELIGAR_PROXIMA_TENTATIVA" ]; then
+            reiniciar_containers
+        fi
+
         if [ "$IS_NIVEL_CRITICO" = true ]; then
             continue
         fi
@@ -662,6 +704,8 @@ cleanup() {
 }
 
 trap cleanup SIGTERM SIGINT
+
+carregar_lista_parados
 
 # Inicia o monitoramento
 try 'monitor_ups' 'log_error "Erro fatal no monitoramento: ${TRY_ERROR_CODE}"; exit 1'

@@ -10,7 +10,7 @@ Possui uma arquitetura de dois containers (Sidecar Pattern):
 - **Host (Raspberry Pi):** Permanece sempre ligado. Opcionalmente, pode desligar de forma limpa e religar sozinho pelo despertador RTC (`host/ups-host.sh`, desativado por padrão).
 - **Queda de energia:** Um e-mail de alerta é enviado; os containers continuam rodando. `BYPASS`, `BOOST` e `RB` só contam como queda se o nobreak indicar uso da bateria; caso contrário, ficam apenas no log e no relatório.
 - **Bateria crítica (<= 15% ou aviso de bateria baixa do nobreak):** Os containers de aplicação são interrompidos automaticamente, isolando a energia para o sistema operacional. Os essenciais (lista `IGNORED_CONTAINERS` em `scripts/ups_manager.sh`) continuam no ar.
-- **Energia restaurada:** Os containers interrompidos são reiniciados assim que a energia volta, sem esperar a bateria carregar, e um e-mail é enviado.
+- **Energia restaurada:** Os containers interrompidos são reiniciados assim que a energia volta, sem esperar a bateria carregar, e um e-mail é enviado. A lista deles fica em `logs/containers_parados`: se o próprio Pi desligar durante a queda, eles são religados no boot seguinte, assim que houver energia da rede.
 
 ## 🚀 Como Implantar
 
