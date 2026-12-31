@@ -52,6 +52,8 @@ Todo dia às 7h é enviado um e-mail com o resumo das 24h anteriores. O assunto 
 - `relatorio_diario.csv`: uma linha por dia, nunca apagado.
 - `leituras-AAAAMMDD.csv`: todas as leituras (a cada 5s, aproximadamente), guardadas por 90 dias.
 
+Depois de um boot, as leituras só são gravadas quando o NTP acerta o relógio; até lá, o período aparece como "sem dados". A proteção dos containers não espera.
+
 Eventos mais curtos que o intervalo de leitura podem não aparecer. O driver trunca as casas decimais (59,9 Hz aparece como 59).
 
 Todo dia às 7h15 o timer `nut-evidencias` do host copia os CSVs e `logs/evidencias/` para `/mnt/storage/nut-evidencias`, sem nunca apagar nada lá. Para instalar:

@@ -2,7 +2,7 @@ FROM debian:bookworm-slim
 
 RUN apt-get update && \
     apt-get install -y build-essential pkg-config tzdata bc \
-    libusb-1.0-0-dev libssl-dev gettext-base wget curl docker.io
+    libusb-1.0-0-dev libssl-dev gettext-base wget curl docker.io python3
 
 RUN rm -rf /var/lib/apt/lists/*
 

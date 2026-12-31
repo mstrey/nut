@@ -59,6 +59,54 @@ limpar_logs_antigos() {
     find "$LOG_DIR" -maxdepth 1 -type f -name 'leituras-*.csv' -mmin +"$((LEITURAS_RETENTION_DAYS * MINUTES_PER_DAY))" -delete
 }
 
+# Sem bateria no RTC, o Pi liga com a hora errada ate o NTP acertar. Enquanto isso nada vai para
+# os CSVs nem para o relatorio; a protecao dos containers nao depende do relogio.
+RELOGIO_CERTO=false
+RELOGIO_AVISADO=false
+# Guarda o id do boot em que o relogio foi acertado: vale ate o proximo boot, mesmo se o NTP cair
+RELOGIO_ACERTADO="${LOG_DIR}/relogio_acertado"
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id)
+
+# Pergunta ao kernel (adjtimex, so leitura) se o NTP ja acertou o relogio.
+# 0 = acertado, 3 = ainda nao, outro = nao foi possivel saber
+consultar_relogio() {
+    python3 -I -c '
+import ctypes, sys
+timex = ctypes.create_string_buffer(512)
+if ctypes.CDLL(None).adjtimex(timex) < 0: sys.exit(4)
+STA_UNSYNC = 0x40
+sys.exit(3 if int.from_bytes(timex.raw[40:44], "little") & STA_UNSYNC else 0)' 2>/dev/null
+}
+
+relogio_certo() {
+    [ "$RELOGIO_CERTO" = true ] && return 0
+
+    if [ "$(cat "$RELOGIO_ACERTADO" 2>/dev/null)" != "$BOOT_ID" ]; then
+        consultar_relogio
+        local resultado=$?
+        if [ "$resultado" -eq 3 ]; then
+            if [ "$RELOGIO_AVISADO" = false ]; then
+                log_message "AVISO" "Relogio ainda nao acertado pelo NTP: leituras fora do CSV ate la. A protecao dos containers continua ativa."
+                RELOGIO_AVISADO=true
+            fi
+            return 1
+        fi
+        if [ "$resultado" -eq 0 ]; then
+            echo "$BOOT_ID" > "$RELOGIO_ACERTADO"
+        else
+            # Melhor arriscar a hora errada do que nunca mais registrar
+            log_error "Nao foi possivel consultar o relogio (codigo ${resultado}); registrando leituras mesmo assim"
+        fi
+    fi
+    RELOGIO_CERTO=true
+    log_message "INFO" "Relogio confirmado; registrando leituras."
+}
+
+# Segundos desde o boot: mede duracao sem sofrer com acertos do relogio
+segundos_ligado() {
+    cut -d. -f1 /proc/uptime
+}
+
 # Função para logging de erro com stack trace
 log_error() {
     local message="$1"
@@ -610,7 +658,7 @@ monitor_ups() {
     while true; do
         limpar_logs_antigos
         # Durante uma queda o relatorio espera: nada deve atrasar a parada dos containers
-        [ "$EM_QUEDA" = true ] || relatorio_diario
+        [ "$EM_QUEDA" = true ] || ! relogio_certo || relatorio_diario
 
         # Tenta obter dados do UPS com tratamento de erro
         try 'DATA=$(upsc $UPS_NAME 2>/dev/null)' 'log_error "Falha ao comunicar com nut-server. Tentando novamente..."; sleep 5; continue'
@@ -638,7 +686,7 @@ monitor_ups() {
         CARREGADOR=$(campo battery.charger.status)
         ESTAVA_EM_QUEDA="$EM_QUEDA"
         if sem_energia "$STATUS" "$CARREGADOR"; then EM_QUEDA=true; else EM_QUEDA=false; fi
-        registrar_leitura
+        relogio_certo && registrar_leitura
 
         if [ "$STATUS" != "$LAST_STATUS" ] || [ "$CHARGE" != "$LAST_CHARGE" ]; then
             log_message "STATUS" "Status: $STATUS | Carga: $CHARGE% | Bateria: ${CARREGADOR:-?} | Entrada: $(campo input.voltage)V | Saida: $(campo output.voltage)V | Temp: $(campo ups.temperature)C"
@@ -650,14 +698,14 @@ monitor_ups() {
         fi
 
         if [ "$ESTAVA_EM_QUEDA" = false ] && [ "$EM_QUEDA" = true ]; then
-            POWER_FAILURE_START=$(date +%s)
+            POWER_FAILURE_START=$(segundos_ligado)
             log_message "POWER" "Queda de energia detectada. Iniciando contagem de tempo."
             try 'enviar_email_shutdown "$CHARGE" "$STATUS"' 'log_error "Falha ao notificar queda de energia: ${TRY_ERROR_CODE}"'
             continue
         fi
         
         if [ "$ESTAVA_EM_QUEDA" = true ] && [ "$EM_QUEDA" = false ]; then
-            SEC_DIFF=$(( $(date +%s) - POWER_FAILURE_START ))
+            SEC_DIFF=$(( $(segundos_ligado) - POWER_FAILURE_START ))
             DURACAO_TOTAL=$(formatar_tempo $SEC_DIFF)
             
             log_message "POWER" "Energia restaurada após $DURACAO_TOTAL."
@@ -686,7 +734,7 @@ monitor_ups() {
             if atigiu_nivel_critico "$CHARGE" "$STATUS"; then
                 DURACAO_TOTAL="Desconhecida"
                 if [ "$POWER_FAILURE_START" -ne 0 ]; then
-                    SEC_DIFF=$(( $(date +%s) - POWER_FAILURE_START ))
+                    SEC_DIFF=$(( $(segundos_ligado) - POWER_FAILURE_START ))
                     DURACAO_TOTAL=$(formatar_tempo $SEC_DIFF)
                 fi
                 try 'enviar_email_critical_halt "$CHARGE" "$DURACAO_TOTAL"' 'log_error "Falha ao enviar alerta crítico: ${TRY_ERROR_CODE}"'
